@@ -1,18 +1,15 @@
-import os
-import time
-import uuid
-import yaml
-from dotenv import load_dotenv
+from collections import defaultdict
+from typing import List
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.middleware.base import BaseHTTPMiddleware
+from pydantic import BaseModel
 
-load_dotenv()
+EMAIL = "23f3003688@ds.study.iitm.ac.in"
+API_KEY = "ak_h4ub15dvv57x00bbayoiqeup"
 
 app = FastAPI()
 
-# Allow browser requests (assignment requires CORS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -22,83 +19,48 @@ app.add_middleware(
 )
 
 
-class TimingMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
-        start = time.perf_counter()
-
-        response = await call_next(request)
-
-        response.headers["X-Request-ID"] = str(uuid.uuid4())
-        response.headers["X-Process-Time"] = f"{time.perf_counter()-start:.6f}"
-
-        return response
+@app.get("/")
+def root():
+    return {"message": "Analytics API running"}
 
 
-app.add_middleware(TimingMiddleware)
+class Event(BaseModel):
+    user: str
+    amount: float
+    ts: int
 
 
-DEFAULTS = {
-    "port": 8000,
-    "workers": 1,
-    "debug": False,
-    "log_level": "info",
-    "api_key": "default-secret-000",
-}
+class AnalyticsRequest(BaseModel):
+    events: List[Event]
 
 
-def parse_bool(value):
-    return str(value).lower() in {"true", "1", "yes", "on"}
+@app.post("/analytics")
+def analytics(
+    body: AnalyticsRequest,
+    x_api_key: str = Header(None),
+):
+    if x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Unauthorized")
 
+    total_events = len(body.events)
 
-def coerce(key, value):
-    if key in ("port", "workers"):
-        return int(value)
+    unique_users = len({e.user for e in body.events})
 
-    if key == "debug":
-        return parse_bool(value)
+    revenue = 0.0
 
-    return str(value)
+    totals = defaultdict(float)
 
+    for event in body.events:
+        if event.amount > 0:
+            revenue += event.amount
+            totals[event.user] += event.amount
 
-@app.get("/effective-config")
-def effective_config(set: list[str] = Query(default=[])):
-    config = DEFAULTS.copy()
+    top_user = max(totals, key=totals.get) if totals else ""
 
-    # YAML layer
-    if os.path.exists("config.development.yaml"):
-        with open("config.development.yaml") as f:
-            yaml_config = yaml.safe_load(f) or {}
-            for k, v in yaml_config.items():
-                config[k] = coerce(k, v)
-
-    # .env layer
-    workers = os.getenv("NUM_WORKERS")
-    if workers is not None:
-        config["workers"] = int(workers)
-
-    # OS env layer
-    mapping = {
-        "APP_PORT": "port",
-        "APP_WORKERS": "workers",
-        "APP_DEBUG": "debug",
-        "APP_LOG_LEVEL": "log_level",
-        "APP_API_KEY": "api_key",
+    return {
+        "email": EMAIL,
+        "total_events": total_events,
+        "unique_users": unique_users,
+        "revenue": revenue,
+        "top_user": top_user,
     }
-
-    for env_name, key in mapping.items():
-        if env_name in os.environ:
-            config[key] = coerce(key, os.environ[env_name])
-
-    # CLI overrides
-    for item in set:
-        if "=" not in item:
-            continue
-
-        key, value = item.split("=", 1)
-
-        config[key] = coerce(key, value)
-
-    # Secret masking
-    config["api_key"] = "****"
-
-    return config
