@@ -36,6 +36,9 @@ class TimingMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(TimingMiddleware)
 
+@app.get("/")
+def root():
+    return {"message": "API is running"}
 
 @app.get("/stats")
 def stats(values: str = Query(...)):
