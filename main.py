@@ -1,12 +1,14 @@
-from collections import defaultdict
-from typing import List
+import json
+import time
+import uuid
+from collections import deque
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from prometheus_client import Counter, generate_latest, CONTENT_TYPE_LATEST
+from starlette.responses import Response
 
 EMAIL = "23f3003688@ds.study.iitm.ac.in"
-API_KEY = "ak_h4ub15dvv57x00bbayoiqeup"
 
 app = FastAPI()
 
@@ -18,49 +20,76 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+START_TIME = time.time()
+
+# Keep last 1000 logs in memory
+LOGS = deque(maxlen=1000)
+
+# Prometheus counter
+REQUEST_COUNTER = Counter(
+    "http_requests_total",
+    "Total HTTP requests"
+)
+
+
+@app.middleware("http")
+async def metrics_and_logging(request: Request, call_next):
+    REQUEST_COUNTER.inc()
+
+    request_id = str(uuid.uuid4())
+
+    response = await call_next(request)
+
+    LOGS.append(
+        {
+            "level": "INFO",
+            "ts": time.time(),
+            "path": request.url.path,
+            "request_id": request_id,
+        }
+    )
+
+    response.headers["X-Request-ID"] = request_id
+
+    return response
+
 
 @app.get("/")
 def root():
-    return {"message": "Analytics API running"}
+    return {"message": "Observability API running"}
 
 
-class Event(BaseModel):
-    user: str
-    amount: float
-    ts: int
-
-
-class AnalyticsRequest(BaseModel):
-    events: List[Event]
-
-
-@app.post("/analytics")
-def analytics(
-    body: AnalyticsRequest,
-    x_api_key: str = Header(None),
-):
-    if x_api_key != API_KEY:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    total_events = len(body.events)
-
-    unique_users = len({e.user for e in body.events})
-
-    revenue = 0.0
-
-    totals = defaultdict(float)
-
-    for event in body.events:
-        if event.amount > 0:
-            revenue += event.amount
-            totals[event.user] += event.amount
-
-    top_user = max(totals, key=totals.get) if totals else ""
+@app.get("/work")
+def work(n: int = Query(...)):
+    # simulate K units of work
+    for _ in range(n):
+        pass
 
     return {
         "email": EMAIL,
-        "total_events": total_events,
-        "unique_users": unique_users,
-        "revenue": revenue,
-        "top_user": top_user,
+        "done": n,
     }
+
+
+@app.get("/metrics")
+def metrics():
+    return Response(
+        generate_latest(),
+        media_type=CONTENT_TYPE_LATEST,
+    )
+
+
+@app.get("/healthz")
+def health():
+    return {
+        "status": "ok",
+        "uptime_s": time.time() - START_TIME,
+    }
+
+
+@app.get("/logs/tail")
+def tail(limit: int = 10):
+    if limit < 0:
+        limit = 0
+
+    return list(LOGS)[-limit:]
