@@ -1,34 +1,21 @@
+import os
 import time
 import uuid
-from fastapi.responses import JSONResponse
-import jwt
-from fastapi import FastAPI, Query, HTTPException
+import yaml
+from dotenv import load_dotenv
+
+from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware
 
-EMAIL = "23f3003688@ds.study.iitm.ac.in"
-
-ALLOWED_ORIGIN = "https://dash-kt99uw.example.com"
-
-ISSUER = "https://idp.exam.local"
-AUDIENCE = "tds-qoeylgi7.apps.exam.local"
-
-PUBLIC_KEY = """-----BEGIN PUBLIC KEY-----
-MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2okOHspNjgA+2rTLbeuY
-cxiP/hG8C6Sb9iwg3yiLAA4HCnpITcbWCSelbvbYGuc3EbNy4xFyf5Cbj5DHJMID
-EkryOgyd2giIIIBOUBj8S63uGcnRpOBh9NFatfNwheKuzsPuVNldu6A9cNteNpXc
-WyJjG2axVfmq7i6SuKr1JoWYG7xTTAvKPujSl4OtsQfO3h5NepzdfXpr28oNnzfW
-ed+zclR6BcmNNo/WVfJ4xyCLSf0BCOgdTgW6PdaChd1l9VDetJZVEgC5tkyvXsfI
-SI6iyrYbKR0NEBSqq4XkadEjsCs4F1RncsS4LlgniT7GlkL9Mce3b0wGLs9/7ZIX
-dQIDAQAB
------END PUBLIC KEY-----"""
+load_dotenv()
 
 app = FastAPI()
 
+# Allow browser requests (assignment requires CORS)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[ALLOWED_ORIGIN],
+    allow_origins=["*"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -50,51 +37,68 @@ class TimingMiddleware(BaseHTTPMiddleware):
 app.add_middleware(TimingMiddleware)
 
 
-@app.get("/")
-def root():
-    return {"message": "API is running"}
+DEFAULTS = {
+    "port": 8000,
+    "workers": 1,
+    "debug": False,
+    "log_level": "info",
+    "api_key": "default-secret-000",
+}
 
 
-@app.get("/stats")
-def stats(values: str = Query(...)):
-    nums = [int(x) for x in values.split(",")]
+def parse_bool(value):
+    return str(value).lower() in {"true", "1", "yes", "on"}
 
-    total = sum(nums)
 
-    return {
-        "email": EMAIL,
-        "count": len(nums),
-        "sum": total,
-        "min": min(nums),
-        "max": max(nums),
-        "mean": total / len(nums),
+def coerce(key, value):
+    if key in ("port", "workers"):
+        return int(value)
+
+    if key == "debug":
+        return parse_bool(value)
+
+    return str(value)
+
+
+@app.get("/effective-config")
+def effective_config(set: list[str] = Query(default=[])):
+    config = DEFAULTS.copy()
+
+    # YAML layer
+    if os.path.exists("config.development.yaml"):
+        with open("config.development.yaml") as f:
+            yaml_config = yaml.safe_load(f) or {}
+            for k, v in yaml_config.items():
+                config[k] = coerce(k, v)
+
+    # .env layer
+    workers = os.getenv("NUM_WORKERS")
+    if workers is not None:
+        config["workers"] = int(workers)
+
+    # OS env layer
+    mapping = {
+        "APP_PORT": "port",
+        "APP_WORKERS": "workers",
+        "APP_DEBUG": "debug",
+        "APP_LOG_LEVEL": "log_level",
+        "APP_API_KEY": "api_key",
     }
 
+    for env_name, key in mapping.items():
+        if env_name in os.environ:
+            config[key] = coerce(key, os.environ[env_name])
 
-class TokenRequest(BaseModel):
-    token: str
+    # CLI overrides
+    for item in set:
+        if "=" not in item:
+            continue
 
+        key, value = item.split("=", 1)
 
-@app.post("/verify")
-def verify(req: TokenRequest):
-    try:
-        payload = jwt.decode(
-            req.token,
-            PUBLIC_KEY,
-            algorithms=["RS256"],
-            issuer=ISSUER,
-            audience=AUDIENCE,
-        )
+        config[key] = coerce(key, value)
 
-        return {
-            "valid": True,
-            "email": payload["email"],
-            "sub": payload["sub"],
-            "aud": payload["aud"],
-        }
+    # Secret masking
+    config["api_key"] = "****"
 
-    except jwt.PyJWTError:
-        return JSONResponse(
-            status_code=401,
-            content={"valid": False},
-        )
+    return config
