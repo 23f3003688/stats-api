@@ -1,6 +1,6 @@
 import time
 import uuid
-
+from fastapi.responses import JSONResponse
 import jwt
 from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -94,7 +94,7 @@ def verify(req: TokenRequest):
         }
 
     except jwt.PyJWTError:
-        raise HTTPException(
+        return JSONResponse(
             status_code=401,
-            detail={"valid": False},
+            content={"valid": False},
         )
